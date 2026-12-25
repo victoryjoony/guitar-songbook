@@ -505,7 +505,17 @@
         pv, tools];
     }
     // 가사를 눌러 코드를 다는 화면
-    const add = { at: 0, step: true, erase: false, undo: [], copy: null, mod: false, after: false, solo: false };
+    const add = { at: 0, step: true, erase: false, undo: [], copy: null, mod: false, after: false, solo: false, move: null };
+    // PC 키보드: ← → 로 붙일 코드를 고른다. 글을 적는 칸과 열린 창에서는 원래 동작 그대로 둔다
+    const onArrow = (e) => {
+      const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      if (!d || !add.move || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.isComposing) return;
+      if (e.target.closest('input, textarea, select') || document.querySelector('dialog[open]')) return;
+      e.preventDefault();
+      add.move(d);
+    };
+    document.addEventListener('keydown', onArrow);
+    onLeave(() => document.removeEventListener('keydown', onArrow));
     function drawAdd() {
       if (!song.text.trim()) return [h('p', { class: 'muted' }, '먼저 ‘붙여넣기’에 가사를 넣어 주세요. 코드는 없어도 돼요.')];
       if (!song.palette) song.palette = [...new Set(E.chordList(parsed.lines))].join(' ');
@@ -681,6 +691,7 @@
         const on = chips.children[add.at];
         if (on && (on.offsetLeft < chips.scrollLeft || on.offsetLeft + on.offsetWidth > chips.scrollLeft + chips.clientWidth)) chips.scrollLeft = on.offsetLeft - 12;
       }
+      add.move = (d) => { if (!seq.length) return; add.at = (add.at + d + seq.length) % seq.length; add.erase = false; drawBar(); };
       drawScore(); drawBar();
       return [h('div', { class: 'field' }, h('label', {}, h('span', { class: 'small muted' }, '이 곡의 코드를 나오는 순서대로'), field), warn), score, bar];
     }
@@ -695,6 +706,7 @@
     }
     function draw() {
       const y = scrollY;
+      add.move = null;
       body.replaceChildren(
         input('제목', 'title', { required: true }), input('가수', 'artist'), input('버전 메모', 'note', { placeholder: '예: 쉬운 버전, 원곡 키' }),
         h('div', { class: 'seg' }, [['text', '코드+가사'], ['image', '사진 악보']].map(([v, n]) => h('button', { type: 'button', 'aria-pressed': String(song.type === v), onclick: () => { song.type = v; touch(); draw(); } }, n))),
