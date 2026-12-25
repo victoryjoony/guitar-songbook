@@ -166,3 +166,10 @@ dialog h2 { font-size: 20px; margin-bottom: 12px; }
 /* 동기화 안내 */
 .steps { margin: 14px 0; padding-left: 22px; display: grid; gap: 10px; }
 .steps a { color: var(--chord); font-weight: 700; display: inline-block; padding: 4px 0; }
+/* 악보 위 운지표 모음 */
+.charts { margin-bottom: 14px; }
+.charts-toggle { min-height: 44px; margin-top: -8px; padding: 0 4px; color: var(--muted); font-size: 14px; text-decoration: underline; text-underline-offset: 4px; }
+.charts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 8px; }
+.charts-grid button { padding: 8px 4px 2px; border-radius: 12px; background: var(--surface); text-align: center; }
+.charts-grid b { display: block; color: var(--chord); font-size: 17px; line-height: 1.2; }
+.charts-grid svg { width: 100%; max-width: 110px; height: auto; margin: 0 auto; }

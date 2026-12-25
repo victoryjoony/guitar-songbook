@@ -60,7 +60,7 @@
       d.addEventListener('close', () => ok(answer));
     });
   }
-  const prefs = Object.assign({ fs: 20, zoom: 100, sort: 'recent', backup: 0 }, (() => { try { return JSON.parse(localStorage.getItem('prefs')) || {}; } catch { return {}; } })());
+  const prefs = Object.assign({ fs: 20, zoom: 100, sort: 'recent', backup: 0, charts: true }, (() => { try { return JSON.parse(localStorage.getItem('prefs')) || {}; } catch { return {}; } })());
   const savePrefs = () => { try { localStorage.setItem('prefs', JSON.stringify(prefs)); } catch { /* 저장 불가 환경 */ } };
   const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 
@@ -716,11 +716,24 @@
     const shown = () => [...new Set(chords.map((c) => E.transposeChord(c, shift(), flats())))];
 
     const urls = song.type === 'image' ? song.images.map(objectUrl) : [];
+    // 악보 맨 위 운지표 모음. 카포나 키를 바꾸면 바뀐 코드로 다시 그린다
+    function chartStrip() {
+      const names = shown();
+      if (!names.length) return '';
+      // 스크롤 중에 누르면 다른 곳과 똑같이 멈추기만 한다
+      const tap = (fn) => (e) => { if (running) return; e.stopPropagation(); fn(); };
+      const toggleBtn = h('button', { class: 'charts-toggle', type: 'button', 'aria-expanded': String(prefs.charts), onclick: tap(() => { prefs.charts = !prefs.charts; savePrefs(); drawSheet(); drawBar(); }) }, prefs.charts ? '운지표 숨기기' : '운지표 보기');
+      return h('section', { class: 'charts', 'aria-label': '이 곡의 운지표' }, toggleBtn,
+        prefs.charts && h('div', { class: 'charts-grid' }, names.map((n) => {
+          const v = E.voicings(n)[0];
+          return h('button', { type: 'button', 'aria-label': `${n} 잡는 법 자세히`, onclick: tap(() => chordSheet(n, names)) }, h('b', {}, n), v && diagram(v, n).querySelector('svg'));
+        })));
+    }
     function drawSheet() {
       if (isText) {
         const s = renderScore(parsed.lines, { capo: song.capo, key, keyShift: song.semis + song.sheetCapo, shift: shift(), flats: flats(), onChord: (li, ci, name, e) => { if (running) return; e.stopPropagation(); chordSheet(name, shown()); } });
         s.style.setProperty('--fs', prefs.fs + 'px');
-        sheet.replaceChildren(s);
+        sheet.replaceChildren(chartStrip(), s);
       } else sheet.replaceChildren(...urls.map((u, i) => h('img', { src: u, alt: `악보 ${i + 1}쪽`, class: song.invert ? 'inv' : '', style: `width:${prefs.zoom}%`, onload: drawBar })));
     }
 
