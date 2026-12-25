@@ -79,7 +79,7 @@
 
   // ---------- 악보 그리기 ----------
   // onChord(lineIndex, chordIndex, name, element)
-  function renderScore(lines, { shift = 0, flats = false, onChord, onTap, onMod, capo = 0, key = null, keyShift = 0 } = {}) {
+  function renderScore(lines, { shift = 0, flats = false, onChord, onTap, onMod, onSolo, capo = 0, key = null, keyShift = 0 } = {}) {
     let raised = 0;
     const box = h('div', { class: 'score' });
     const chordEl = (c, li, ci) => {
@@ -100,7 +100,7 @@
       }
       if (l.type === 'tab') return box.append(h('pre', { class: 'tab' }, l.text));
       if (l.type === 'chords') {
-        return box.append(h('div', { class: 'ln solo' }, l.items.flatMap((t, i) => [chordEl({ name: t.v, note: !t.chord }, li, i), ' '])));
+        return box.append(h(onSolo ? 'button' : 'div', { class: 'ln solo' + (onSolo ? ' edit-solo' : ''), type: onSolo ? 'button' : null, onclick: onSolo ? () => onSolo(li) : null }, l.items.flatMap((t, i) => [chordEl({ name: t.v, note: !t.chord }, li, i), ' '])));
       }
       if (!l.chords.length && !onTap) return box.append(h('div', { class: 'ln' }, l.text));
       const at = new Map();
@@ -505,7 +505,7 @@
         pv, tools];
     }
     // 가사를 눌러 코드를 다는 화면
-    const add = { at: 0, step: true, erase: false, undo: [], copy: null, mod: false, after: false };
+    const add = { at: 0, step: true, erase: false, undo: [], copy: null, mod: false, after: false, solo: false };
     function drawAdd() {
       if (!song.text.trim()) return [h('p', { class: 'muted' }, '먼저 ‘붙여넣기’에 가사를 넣어 주세요. 코드는 없어도 돼요.')];
       if (!song.palette) song.palette = [...new Set(E.chordList(parsed.lines))].join(' ');
@@ -548,7 +548,7 @@
         const guess = exists ? 0 : E.guessRaise(parsed.lines, li);
         let n = exists ? parsed.lines[li].n : guess || 1, written = guess > 0;
         const box = h('div');
-        const done = () => { d.close(); add.mod = false; commit(); refresh(); };
+        const done = () => { d.close(); add.mod = add.solo = false; commit(); refresh(); };
         const pick = (opts, val, set) => h('div', { class: 'seg', style: 'background:var(--bg)' }, opts.map(([v, t]) => h('button', { type: 'button', 'aria-pressed': String(v === val), onclick: () => { set(v); drawMod(); } }, t)));
         const hasAfter = !exists && E.chordList(parsed.lines.slice(li)).length > 0;
         function drawMod() {
@@ -570,13 +570,61 @@
         const d = dialog(exists ? '카포 올림 바꾸기' : '여기서부터 카포 올리기', box);
         drawMod();
       }
+      // 가사 없이 코드만 치는 부분(전주·간주·후주)을 넣거나 고친다
+      function soloSheet(li, exists) {
+        const line = parsed.lines[li];
+        const content = parsed.lines.map((l, i) => (l.type === 'blank' || l.type === 'section' || l.type === 'mod' ? -1 : i)).filter((i) => i >= 0);
+        const first = li <= content[0], last = !first && li === content[content.length - 1];
+        const items = exists ? [...line.items] : [];
+        let name = exists ? '' : first ? '전주' : last ? '후주' : '간주';
+        if (items.length && !items[0].chord && /:$/.test(items[0].v)) name = items.shift().v.slice(0, -1);
+        let after = last;
+        const names = [...new Set(['전주', '간주', '후주', name])];
+        const inp = h('input', { value: items.map((t) => t.v).join(' '), placeholder: '예: G D Em C x2', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', 'aria-label': '코드', oninput: () => { warn.textContent = ''; } });
+        const warn = h('p', { class: 'small', style: 'color:var(--danger);min-height:1.5em' });
+        const segs = h('div');
+        const pick = (opts, val, set) => h('div', { class: 'seg', style: 'background:var(--bg);margin-bottom:10px' }, opts.map(([v, t]) => h('button', { type: 'button', 'aria-pressed': String(v === val), onclick: () => { set(v); drawSegs(); } }, t)));
+        const drawSegs = () => segs.replaceChildren(...[
+          !exists && pick([[false, '누른 줄 앞에'], [true, '누른 줄 뒤에']], after, (v) => { after = v; }),
+          pick(names.map((n) => [n, n || '이름 없이']), name, (v) => { name = v; }),
+        ].filter(Boolean));
+        const put = (t) => { inp.value = (inp.value.trimEnd() + ' ' + t).trim(); warn.textContent = ''; inp.scrollLeft = 1e5; };
+        const close = () => { d.close(); add.solo = false; commit(); refresh(); };
+        const save = () => {
+          const got = [], bad = [];
+          for (const t of inp.value.split(/\s+/).filter(Boolean)) {
+            if (/^[x×]\d+$/i.test(t)) { got.push({ v: t.toLowerCase(), chord: false }); continue; }
+            const r = E.readProgression(t);
+            r.ok.forEach((c) => got.push({ v: c, chord: true }));
+            bad.push(...r.bad);
+          }
+          if (bad.length) { warn.textContent = `알아볼 수 없는 코드: ${bad.join(', ')}`; return; }
+          if (!got.some((t) => t.chord)) { warn.textContent = '코드를 하나 이상 넣어 주세요'; return; }
+          const next = { type: 'chords', items: [...(name ? [{ v: name + ':', chord: false }] : []), ...got] };
+          if (exists) parsed.lines[li] = next;
+          else {
+            let at = after ? li + 1 : li;
+            if (!after && at > 0 && parsed.lines[at - 1].type === 'section') at--; // [후렴] 같은 제목은 가사 쪽에 붙여 둔다
+            const blank = (l) => (l && l.type !== 'blank' ? [{ type: 'blank' }] : []);
+            parsed.lines.splice(at, 0, ...blank(parsed.lines[at - 1]), next, ...blank(parsed.lines[at]));
+          }
+          close();
+        };
+        const d = dialog(exists ? '간주 고치기' : '간주 넣기', segs,
+          h('div', { class: 'solo-input' }, inp, h('button', { class: 'btn', type: 'button', 'aria-label': '마지막 코드 지우기', onclick: () => { inp.value = inp.value.trimEnd().replace(/\S+$/, '').trimEnd(); warn.textContent = ''; } }, '하나 빼기')), warn,
+          h('div', { class: 'chordbar', style: 'margin-top:0' }, [...new Set([...seq, ...E.chordList(parsed.lines)]), 'x2'].map((c) => h('button', { class: 'chip', type: 'button', onclick: () => put(c) }, c))),
+          h('div', { class: 'actions' }, h('button', { class: 'btn primary', type: 'button', onclick: save }, exists ? '바꾸기' : '넣기'),
+            exists && h('button', { class: 'btn danger', type: 'button', onclick: () => { parsed.lines.splice(li, 1); close(); } }, '지우기')));
+        drawSegs();
+        d.focus();
+      }
       function drawScore() {
-        const box = renderScore(parsed.lines, { ...modView(), onTap: tap, onMod: (li) => modSheet(li, true) });
-        if (add.mod) box.addEventListener('click', (e) => {
+        const box = renderScore(parsed.lines, { ...modView(), onTap: tap, onMod: (li) => modSheet(li, true), onSolo: (li) => { if (add.copy == null) soloSheet(li, true); } });
+        if (add.mod || add.solo) box.addEventListener('click', (e) => {
           const li = [...box.children].findIndex((r) => r.contains(e.target));
           if (li < 0 || parsed.lines[li].type === 'blank') return;
           e.stopPropagation();
-          pickMod(li);
+          if (add.solo) soloSheet(li, parsed.lines[li].type === 'chords'); else pickMod(li);
         }, true);
         // 빈 줄이나 [후렴] 같은 제목으로 나뉜 덩어리마다 코드 복사 단추를 단다
         const rows = [...box.children], blocks = [];
@@ -616,18 +664,19 @@
         const chips = h('div', { class: 'pal', role: 'group', 'aria-label': '붙일 코드' }, seq.map((c, i) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(!add.erase && i === add.at), onclick: () => { add.at = i; add.erase = false; drawBar(); } }, c)));
         const left = bar.querySelector('.pal') ? bar.querySelector('.pal').scrollLeft : 0;
         bar.replaceChildren(
-          h('p', { class: 'small', role: 'status' }, add.mod ? '키가 올라가는 첫 줄을 누르세요' : add.copy === 'pick' ? '복사할 부분을 고르세요' : add.copy != null ? '같은 코드를 넣을 부분을 고르세요' : add.erase ? '지울 코드를 누르세요' : seq.length && add.after ? ['누른 글자 뒤, 다음 글자 앞에 ', h('b', {}, seq[add.at]), ' 코드가 끼워져요'] : seq.length ? ['코드가 바뀌는 글자를 누르면 ', h('b', {}, seq[add.at]), ' 코드가 붙어요'] : '위 칸에 이 곡의 코드를 적으세요'),
+          h('p', { class: 'small', role: 'status' }, add.solo ? '간주가 들어갈 곳 바로 앞이나 뒤의 줄을 누르세요' : add.mod ? '키가 올라가는 첫 줄을 누르세요' : add.copy === 'pick' ? '복사할 부분을 고르세요' : add.copy != null ? '같은 코드를 넣을 부분을 고르세요' : add.erase ? '지울 코드를 누르세요' : seq.length && add.after ? ['누른 글자 뒤, 다음 글자 앞에 ', h('b', {}, seq[add.at]), ' 코드가 끼워져요'] : seq.length ? ['코드가 바뀌는 글자를 누르면 ', h('b', {}, seq[add.at]), ' 코드가 붙어요'] : '위 칸에 이 곡의 코드를 적으세요'),
           chips,
           h('div', { class: 'tools' },
             h('button', { type: 'button', 'aria-pressed': String(add.step), onclick: () => { add.step = !add.step; drawBar(); } }, add.step ? '순서대로 ✓' : '순서대로'),
-            h('button', { type: 'button', 'aria-pressed': String(add.after), onclick: () => { add.after = !add.after; add.erase = false; add.copy = null; add.mod = false; refresh(); } }, add.after ? '글자 뒤에 ✓' : '글자 뒤에'),
-            h('button', { type: 'button', 'aria-pressed': String(add.erase), onclick: () => { add.erase = !add.erase; add.after = false; add.copy = null; add.mod = false; refresh(); } }, '지우기'),
+            h('button', { type: 'button', 'aria-pressed': String(add.after), onclick: () => { add.after = !add.after; add.erase = false; add.copy = null; add.mod = add.solo = false; refresh(); } }, add.after ? '글자 뒤에 ✓' : '글자 뒤에'),
+            h('button', { type: 'button', 'aria-pressed': String(add.erase), onclick: () => { add.erase = !add.erase; add.after = false; add.copy = null; add.mod = add.solo = false; refresh(); } }, '지우기'),
             h('button', { type: 'button', 'aria-pressed': String(add.copy != null), onclick: () => {
               if (add.copy == null && !parsed.lines.some(hasChords)) { toast('1절에 코드를 먼저 달아 주세요'); return; }
-              add.copy = add.copy == null ? 'pick' : null; add.erase = add.mod = false; refresh();
+              add.copy = add.copy == null ? 'pick' : null; add.erase = add.mod = add.solo = false; refresh();
             } }, add.copy == null ? '절 복사' : '복사 끝'),
-            h('button', { type: 'button', 'aria-pressed': String(add.mod), onclick: () => { add.mod = !add.mod; add.erase = false; add.copy = null; refresh(); } }, '카포 올림'),
-            h('button', { type: 'button', disabled: !add.undo.length, onclick: () => { const u = add.undo.pop(); setText(u.text); song.align = u.align; add.at = u.at; add.copy = null; add.mod = false; refresh(); } }, '되돌리기')));
+            h('button', { type: 'button', 'aria-pressed': String(add.mod), onclick: () => { add.mod = !add.mod; add.solo = add.erase = false; add.copy = null; refresh(); } }, '카포 올림'),
+            h('button', { type: 'button', 'aria-pressed': String(add.solo), onclick: () => { add.solo = !add.solo; add.mod = add.erase = false; add.copy = null; refresh(); } }, '간주 넣기'),
+            h('button', { type: 'button', disabled: !add.undo.length, onclick: () => { const u = add.undo.pop(); setText(u.text); song.align = u.align; add.at = u.at; add.copy = null; add.mod = add.solo = false; refresh(); } }, '되돌리기')));
         chips.scrollLeft = left;
         const on = chips.children[add.at];
         if (on && (on.offsetLeft < chips.scrollLeft || on.offsetLeft + on.offsetWidth > chips.scrollLeft + chips.clientWidth)) chips.scrollLeft = on.offsetLeft - 12;
