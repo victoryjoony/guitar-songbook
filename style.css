@@ -156,7 +156,7 @@ dialog h2 { font-size: 20px; margin-bottom: 12px; }
 .pal .chip { min-width: 52px; min-height: 48px; border-radius: 12px; font-size: 18px; font-weight: 700; color: var(--chord); background: var(--bg); }
 .pal .chip[aria-pressed="true"] { background: var(--chord); border-color: var(--chord); color: var(--on-chord); }
 .tools { display: flex; flex-wrap: wrap; gap: 6px; }
-.tools button { flex: 1 1 auto; padding: 0 4px; min-height: 44px; border-radius: 10px; background: var(--bg); font-size: 14px; }
+.tools button { flex: 1 1 30%; padding: 0 4px; min-height: 44px; border-radius: 10px; background: var(--bg); font-size: 14px; }
 .tools button[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--chord); }
 .tools button:disabled { opacity: .4; }
 /* 곡 중간 카포 올림 표시 */

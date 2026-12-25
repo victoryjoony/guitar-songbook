@@ -65,6 +65,14 @@ p = E.parse('[G]가 [C]나 [D]다 [G]라\n[Ab]가 [Db]나 [Eb]다 [Ab]라\n[Ab] 
 eq('올라간 코드 알아채기', [E.guessRaise(p.lines, 1), E.guessRaise(E.parse('[G]가 [C]나 [D]다 [G]라\n[G]가 [C]나 [D]다 [G]라').lines, 1)], [1, 0]);
 E.shiftFrom(p.lines, 1, -1);
 eq('같은 코드로 되돌려 적기', E.serialize(p.lines), '[G]가 [C]나 [D]다 [G]라\n[G]가 [C]나 [D]다 [G]라\n[G] [D/F#]');
+const ln = (t) => E.parse(t).lines[0], ser = (l) => E.serialize([l]);
+const ins = (t, ps) => { let l = ln(t); for (const [p, n] of ps) { E.insertAfter(l, p, { name: n }); l = ln(ser(l)); } return ser(l); };
+eq('글자 뒤에 둘 끼우기', ins('건들지 [B]마 [E]내버려둬', [[4, 'A'], [4, 'B']]), '건들지 [B]마 [A] [B] [E]내버려둬');
+eq('단어 안에 끼우기', ins('[G]사[D]랑', [[0, 'A']]), '[G]사[A] [D]랑');
+eq('줄 끝에 끼우기', ins('[G]사랑', [[1, 'A'], [1, 'B']]).replace(/ +$/, ''), '[G]사랑[A] [B]');
+{ const l = ln('건들지 [B]마 [A] [B] [E]내버려둬'); E.removeAt(l, 6); eq('하나 지우기', ser(l), '건들지 [B]마 [B] [E]내버려둬'); E.removeAt(l, 6); eq('둘 다 지우면 원래대로', ser(l), '건들지 [B]마 [E]내버려둬'); }
+eq('끼운 코드도 복사', ser(E.copyLine(ln('건들지 [B]마 [A] [B] [E]내버려둬'), '그러지 좀 말아줘요')), '그러지 [B]좀 [A] [B] [E]말아줘요');
+eq('단어 수가 달라도 단어 뒤에', ser(E.copyLine(ln('[G]가나 [A] [B] [E]다라'), '하나 둘셋 넷 다섯')), '[G]하나 둘셋 [A] [B] [E]넷 다섯');
 eq('진행 읽기', E.readProgression('g d em | C, bb f#m d/f# 뭐'), { ok: ['G','D','Em','C','Bb','F#m','D/F#'], bad: ['뭐'] });
 const cp = (c, a, b) => E.copyChords(c.map(([pos, name]) => ({ pos, name })), a, b).map((c) => c.pos);
 eq('코드 복사: 단어 수 같음', cp([[0,'G'],[5,'D'],[8,'C']], '가나다 라마바 사', '하나 둘셋넷다 여섯'), [0, 4, 8]);

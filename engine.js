@@ -295,6 +295,48 @@
       return { ...c, pos };
     });
   }
+  // p번째 글자 뒤, 다음 글자 앞에 코드를 끼운다. 여러 번 부르면 차례로 늘어난다.
+  // 코드가 앉을 빈칸을 하나 만들어 그 자리에 둔다: 마 내 → 마 [A] [B] 내
+  function insertAfter(line, p, chord) {
+    let e = p + 1;
+    while (line.text[e] === ' ') e++;
+    const inGap = line.chords.filter((c) => c.pos > p && (e >= line.text.length || c.pos < e)).map((c) => c.pos);
+    const at = (inGap.length ? Math.max(...inGap) : line.text[p + 1] === ' ' ? p + 1 : p) + 1;
+    line.chords.forEach((c) => { if (c.pos >= at) c.pos++; });
+    line.text = line.text.padEnd(at, ' ');
+    line.text = line.text.slice(0, at) + ' ' + line.text.slice(at);
+    line.chords.push({ ...chord, pos: at });
+  }
+  // p 자리의 코드를 지운다. 코드 때문에 생긴 빈칸도 함께 없앤다
+  function removeAt(line, p) {
+    line.chords = line.chords.filter((c) => c.pos !== p || c.note);
+    if (line.text[p] === ' ' && line.text[p - 1] === ' ' && !line.chords.some((c) => c.pos === p)) {
+      line.text = line.text.slice(0, p) + line.text.slice(p + 1);
+      line.chords.forEach((c) => { if (c.pos > p) c.pos--; });
+    }
+  }
+  // 한 줄의 코드를 다른 가사로 복사. 글자 사이의 코드는 짝이 되는 단어 뒤에 끼운다
+  function copyLine(src, text) {
+    const end = src.text.trimEnd().length;
+    const isGap = (c) => c.pos < end && src.text[c.pos] === ' ' && src.text.slice(0, c.pos).trim();
+    // 위치 비율은 끼운 코드와 그 빈칸을 뺀 원래 가사로 잰다
+    const base = { text: src.text, chords: src.chords.map((c) => ({ ...c })) };
+    src.chords.filter(isGap).sort((x, y) => y.pos - x.pos).forEach((c) => removeAt(base, c.pos));
+    const out = { text, chords: copyChords(base.chords, base.text, text) };
+    const a = [...src.text.matchAll(/\S+/g)].map((m) => m.index + m[0].length), b = [...text.matchAll(/\S+/g)];
+    // 뒤에서부터 넣어야 앞쪽 단어의 위치가 밀리지 않는다
+    const groups = new Map();
+    src.chords.filter(isGap).sort((x, y) => x.pos - y.pos).forEach((c) => {
+      const w = a.filter((x) => x <= c.pos).length - 1;
+      const k = a.length === b.length ? w : Math.min(b.length - 1, Math.max(0, Math.round(((w + 1) / a.length) * b.length) - 1));
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(c);
+    });
+    [...groups.keys()].sort((x, y) => y - x).forEach((k) => {
+      if (b[k]) groups.get(k).forEach((c) => insertAfter(out, b[k].index + b[k][0].length - 1, c));
+    });
+    return out;
+  }
   // "g d em c" 처럼 적은 코드 진행 읽기
   function readProgression(text) {
     const ok = [], bad = [];
@@ -518,7 +560,7 @@
   }
 
   root.Engine = {
-    parse, serialize, parseChord, isChord, transposeChord, intervals, chordList, guessRaise, shiftFrom, copyChords, readProgression, guessKey, keyName, keyUsesFlats,
+    parse, serialize, parseChord, isChord, transposeChord, intervals, chordList, guessRaise, shiftFrom, copyChords, copyLine, insertAfter, removeAt, readProgression, guessKey, keyName, keyUsesFlats,
     voicings, shapeShift, capoOptions, notePc, TUNING, mod,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

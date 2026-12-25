@@ -505,7 +505,7 @@
         pv, tools];
     }
     // 가사를 눌러 코드를 다는 화면
-    const add = { at: 0, step: true, erase: false, undo: [], copy: null, mod: false };
+    const add = { at: 0, step: true, erase: false, undo: [], copy: null, mod: false, after: false };
     function drawAdd() {
       if (!song.text.trim()) return [h('p', { class: 'muted' }, '먼저 ‘붙여넣기’에 가사를 넣어 주세요. 코드는 없어도 돼요.')];
       if (!song.palette) song.palette = [...new Set(E.chordList(parsed.lines))].join(' ');
@@ -526,11 +526,12 @@
         const has = l.chords.some((c) => c.pos === p && !c.note);
         if (add.erase) {
           if (!has) { toast('지울 코드를 눌러 주세요'); return; }
-          l.chords = l.chords.filter((c) => c.pos !== p || c.note);
+          E.removeAt(l, p);
           commit();
         } else {
           if (!seq.length) { toast('먼저 위 칸에 이 곡의 코드를 적어 주세요'); field.focus(); return; }
-          l.chords = [...l.chords.filter((c) => c.pos !== p || c.note), { pos: p, name: seq[add.at] }];
+          if (add.after && p < l.text.length) E.insertAfter(l, p, { name: seq[add.at] });
+          else l.chords = [...l.chords.filter((c) => c.pos !== p || c.note), { pos: p, name: seq[add.at] }];
           commit();
           if (add.step) add.at = (add.at + 1) % seq.length;
         }
@@ -596,8 +597,9 @@
             b.forEach((i, n) => {
               if (n >= from.length) return;
               const s = parsed.lines[from[n]], d = parsed.lines[i];
-              d.text = d.text.trimEnd();
-              d.chords = E.copyChords(s.chords, s.text, d.text);
+              // 전에 끼워 둔 코드가 있으면 그 빈칸부터 되돌린다
+              [...d.chords].sort((x, y) => y.pos - x.pos).forEach((c) => E.removeAt(d, c.pos));
+              Object.assign(d, E.copyLine(s, d.text.trimEnd()));
             });
             commit(); refresh(); toast('같은 코드를 넣었어요');
           }, true);
@@ -614,11 +616,12 @@
         const chips = h('div', { class: 'pal', role: 'group', 'aria-label': '붙일 코드' }, seq.map((c, i) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(!add.erase && i === add.at), onclick: () => { add.at = i; add.erase = false; drawBar(); } }, c)));
         const left = bar.querySelector('.pal') ? bar.querySelector('.pal').scrollLeft : 0;
         bar.replaceChildren(
-          h('p', { class: 'small', role: 'status' }, add.mod ? '키가 올라가는 첫 줄을 누르세요' : add.copy === 'pick' ? '복사할 부분을 고르세요' : add.copy != null ? '같은 코드를 넣을 부분을 고르세요' : add.erase ? '지울 코드를 누르세요' : seq.length ? ['코드가 바뀌는 글자를 누르면 ', h('b', {}, seq[add.at]), ' 코드가 붙어요'] : '위 칸에 이 곡의 코드를 적으세요'),
+          h('p', { class: 'small', role: 'status' }, add.mod ? '키가 올라가는 첫 줄을 누르세요' : add.copy === 'pick' ? '복사할 부분을 고르세요' : add.copy != null ? '같은 코드를 넣을 부분을 고르세요' : add.erase ? '지울 코드를 누르세요' : seq.length && add.after ? ['누른 글자 뒤, 다음 글자 앞에 ', h('b', {}, seq[add.at]), ' 코드가 끼워져요'] : seq.length ? ['코드가 바뀌는 글자를 누르면 ', h('b', {}, seq[add.at]), ' 코드가 붙어요'] : '위 칸에 이 곡의 코드를 적으세요'),
           chips,
           h('div', { class: 'tools' },
             h('button', { type: 'button', 'aria-pressed': String(add.step), onclick: () => { add.step = !add.step; drawBar(); } }, add.step ? '순서대로 ✓' : '순서대로'),
-            h('button', { type: 'button', 'aria-pressed': String(add.erase), onclick: () => { add.erase = !add.erase; add.copy = null; add.mod = false; refresh(); } }, '지우기'),
+            h('button', { type: 'button', 'aria-pressed': String(add.after), onclick: () => { add.after = !add.after; add.erase = false; add.copy = null; add.mod = false; refresh(); } }, add.after ? '글자 뒤에 ✓' : '글자 뒤에'),
+            h('button', { type: 'button', 'aria-pressed': String(add.erase), onclick: () => { add.erase = !add.erase; add.after = false; add.copy = null; add.mod = false; refresh(); } }, '지우기'),
             h('button', { type: 'button', 'aria-pressed': String(add.copy != null), onclick: () => {
               if (add.copy == null && !parsed.lines.some(hasChords)) { toast('1절에 코드를 먼저 달아 주세요'); return; }
               add.copy = add.copy == null ? 'pick' : null; add.erase = add.mod = false; refresh();
