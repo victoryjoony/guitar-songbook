@@ -60,10 +60,27 @@
     };
   }
 
+  // 읽고 쓰기를 한 번에 처리해, 화면을 쓰는 사이 동기화가 바꾼 내용을 덮어쓰지 않는다.
+  // fn(지금 값)이 돌려준 값을 저장한다. undefined면 그대로 두고, null이면 지운다
+  async function swap(id, fn) {
+    const db = await open();
+    return new Promise((ok, no) => {
+      const tx = db.transaction('songs', 'readwrite'), st = tx.objectStore('songs');
+      let next;
+      const req = st.get(id);
+      req.onsuccess = () => { next = fn(req.result); if (next === null) st.delete(id); else if (next) st.put(next); };
+      tx.oncomplete = () => ok(next !== undefined);
+      tx.onerror = tx.onabort = () => no(tx.error || new Error('저장 실패'));
+    });
+  }
+  const pack = async (s) => ({ ...s, images: await Promise.all(s.images.map(toDataUrl)) });
+  const unpack = (s) => normalize({ ...s, images: (Array.isArray(s.images) ? s.images : []).map(fromDataUrl) });
+  const later = (cur) => Math.max(Date.now(), ((cur && cur.updated) || 0) + 1);
+
   async function exportAll() {
     const songs = await Store.all();
     const out = [];
-    for (const s of songs) out.push({ ...s, images: await Promise.all(s.images.map(toDataUrl)) });
+    for (const s of songs) out.push(await pack(s));
     return JSON.stringify({ app: 'guitar-songbook', version: 1, exported: new Date().toISOString(), songs: out });
   }
   async function importAll(json) {
@@ -71,7 +88,7 @@
     try { data = JSON.parse(json); } catch { throw new Error('백업 파일을 읽을 수 없어요'); }
     if (!data || data.app !== 'guitar-songbook' || !Array.isArray(data.songs)) throw new Error('이 앱의 백업 파일이 아니에요');
     // 전부 확인한 뒤에 한 번에 저장한다. 중간에 실패하면 아무것도 바뀌지 않는다
-    const incoming = data.songs.map((s) => normalize({ ...s, images: (Array.isArray(s.images) ? s.images : []).map(fromDataUrl) }));
+    const incoming = data.songs.map(unpack);
     const have = new Map((await Store.all()).map((s) => [s.id, s]));
     const res = { added: 0, updated: 0, kept: 0 };
     const put = [];
@@ -94,6 +111,12 @@
     getDraft: (id) => run('drafts', 'readonly', (s) => s.get(id)),
     putDraft: (d) => run('drafts', 'readwrite', (s) => s.put(d)),
     delDraft: (id) => run('drafts', 'readwrite', (s) => s.delete(id)),
-    normalize, exportAll, importAll,
+    // 일부 설정만 바꾼다. edited면 고친 시각도 올려 다른 기기로 보낸다
+    patch: (id, fields, edited) => swap(id, (cur) => (cur ? { ...cur, ...fields, ...(edited ? { updated: later(cur) } : {}) } : undefined)),
+    // 동기화용: 그사이 바뀌지 않았을 때만 저장하거나 지운다
+    putIf: (song, updated) => swap(song.id, (cur) => ((cur && cur.updated) === updated ? { ...song, played: Math.max(song.played, (cur && cur.played) || 0) } : undefined)),
+    delIf: (id, updated) => swap(id, (cur) => (cur && cur.updated === updated ? null : undefined)),
+    isExample: (s) => s.note === '예시 곡' && s.updated === s.created,
+    later, pack, unpack, normalize, exportAll, importAll,
   };
 })();

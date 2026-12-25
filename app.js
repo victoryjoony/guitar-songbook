@@ -192,11 +192,12 @@
     text: '[G]아리랑 [C]아리[G]랑 [Em]아라[D]리요\n[G]아리랑 [C]고개로 [G]넘어[D]간[G]다\n\n[D]나를 [G]버리고 [C]가시는 [D]님은\n[G]십리도 [C]못가서 [G]발병[D]난[G]다' };
 
   async function viewLibrary() {
-    const songs = await S.all();
+    let songs = await S.all();
     const list = h('ul', { class: 'songs' }), chips = h('div', { class: 'chips', role: 'group', 'aria-label': '분류' }), count = h('span');
     const sortBtn = h('button', { type: 'button', onclick: () => { prefs.sort = prefs.sort === 'recent' ? 'title' : 'recent'; savePrefs(); draw(); } });
     const search = h('input', { class: 'search', type: 'search', placeholder: '제목, 가수, 초성으로 검색', 'aria-label': '노래 검색', value: lib.q, oninput: (e) => { lib.q = e.target.value; draw(); } });
-    const tags = [...new Set(['연습 중', '완주', ...songs.flatMap((s) => s.tags)])].filter((t) => songs.some((s) => s.tags.includes(t)));
+    const allTags = () => [...new Set(['연습 중', '완주', ...songs.flatMap((s) => s.tags)])].filter((t) => songs.some((s) => s.tags.includes(t)));
+    let tags = allTags();
     if (!['all', 'fav'].includes(lib.filter) && !tags.includes(lib.filter)) lib.filter = 'all';
     const draw = () => {
       chips.replaceChildren(...[['all', '전체'], ['fav', '즐겨찾기'], ...tags.map((t) => [t, t])].map(([id, name]) =>
@@ -213,7 +214,7 @@
       }
       list.replaceChildren(...shown.map((s) => {
         const sub = [s.artist, s.note].filter(Boolean).join(' · ');
-        const star = iconBtn('star', `${s.title} 즐겨찾기`, async () => { s.fav = !s.fav; s.updated = Date.now(); await S.put(s); star.setAttribute('aria-pressed', String(s.fav)); if (lib.filter === 'fav') draw(); }, { 'aria-pressed': String(s.fav) });
+        const star = iconBtn('star', `${s.title} 즐겨찾기`, async () => { s.fav = !s.fav; await S.patch(s.id, { fav: s.fav }, true); sync.kick(); star.setAttribute('aria-pressed', String(s.fav)); if (lib.filter === 'fav') draw(); }, { 'aria-pressed': String(s.fav) });
         star.classList.add('star');
         return h('li', {}, h('a', { class: 'song', href: '#/song/' + encodeURIComponent(s.id) }, h('b', {}, s.title),
           h('span', {}, sub, s.type === 'image' && (sub ? ' · 사진 악보' : '사진 악보'), s.tags.length > 0 && h('span', { class: 'tag' }, ' ' + s.tags.map((t) => '#' + t).join(' ')))), star);
@@ -225,14 +226,25 @@
       h('div', { class: 'strings', 'aria-hidden': 'true' }, [3, 2.5, 2, 1.500, 1, 1].map((n) => h('i', { style: `height:${n}px` }))),
       songs.length ? [
         search, chips,
-        changed >= 5 && h('div', { class: 'notice' }, h('span', {}, `백업하지 않은 노래가 ${changed}곡 있어요.`), h('button', { class: 'btn', type: 'button', onclick: () => exportBackup().then(route) }, '백업')),
-        h('div', { class: 'lib-bar' }, count, sortBtn), list,
+        syncNotice(),
+        !sync.connected() && changed >= 5 && h('div', { class: 'notice' }, h('span', {}, `백업하지 않은 노래가 ${changed}곡 있어요.`), h('button', { class: 'btn', type: 'button', onclick: () => exportBackup().then(route) }, '백업')),
+        h('div', { class: 'lib-bar' }, h('span', {}, count, syncLabel()), sortBtn), list,
       ] : h('div', { class: 'empty' }, h('h2', {}, '첫 노래를 넣어 보세요'),
         h('p', { class: 'muted' }, '사이트에서 코드와 가사를 복사해 붙여넣거나, 캡처한 악보 사진을 넣으면 돼요. 노래는 이 기기에만 저장돼요.'),
-        h('button', { class: 'btn', type: 'button', onclick: async () => { const s = S.normalize(EXAMPLE); await S.put(s); location.hash = '#/song/' + s.id; } }, '예시 곡으로 둘러보기'),
+        h('button', { class: 'btn', type: 'button', onclick: async () => { const t = Date.now(), s = S.normalize({ ...EXAMPLE, created: t, updated: t }); await S.put(s); location.hash = '#/song/' + s.id; } }, '예시 곡으로 둘러보기'),
+        !sync.connected() && h('button', { class: 'btn', type: 'button', onclick: syncSheet }, '다른 기기와 자동으로 맞추기'),
         h('button', { class: 'btn', type: 'button', onclick: importBackup }, '백업 파일 가져오기')),
       h('a', { class: 'btn primary fab', href: '#/new', style: 'display:grid;place-items:center;text-decoration:none' }, '노래 추가')));
     if (songs.length) draw();
+    // 다른 기기의 노래를 받았을 때. 검색 중이어도 입력을 건드리지 않고 목록만 바꾼다
+    refresh = async () => {
+      const had = songs.length;
+      songs = await S.all();
+      if (!had || !songs.length) { route(); return; }
+      tags = allTags();
+      draw();
+    };
+    onLeave(() => { refresh = null; });
   }
 
   // ---------- 백업 ----------
@@ -265,6 +277,7 @@
       if (!f) return;
       try {
         const r = await S.importAll(await f.text());
+        sync.kick();
         document.querySelectorAll('dialog[open]').forEach((d) => d.close());
         await route();
         toast(`새로 ${r.added}곡, 바뀐 ${r.updated}곡을 가져왔어요` + (r.kept ? ` (${r.kept}곡은 그대로)` : ''));
@@ -273,12 +286,91 @@
     document.body.append(inp);
     inp.click();
   }
+  // ---------- 자동 동기화 ----------
+  const REPO = 'victoryjoony/guitar-songbook-data';
+  let refresh = null;
+  const sync = window.SyncCore.create({
+    store: S, repo: REPO, fetch: (...a) => window.fetch(...a), online: () => navigator.onLine !== false,
+    kv: { load: () => { try { return JSON.parse(localStorage.getItem('sync')) || {}; } catch { return {}; } }, save: (c) => localStorage.setItem('sync', JSON.stringify(c)) },
+    onStatus: () => { document.querySelectorAll('.sync-state').forEach((e) => { e.textContent = syncText(e.dataset.long); }); const n = document.querySelector('.sync-notice'); if (n) n.replaceWith(syncNotice()); },
+    onChange: (ids) => {
+      const [, page, id] = location.hash.split('/');
+      if (refresh) refresh();
+      else if (page === 'song' && ids.has(decodeURIComponent(id || '')) && !document.querySelector('.running') && !document.querySelector('dialog[open]')) route().then(() => toast('다른 기기에서 고친 내용을 받았어요'));
+    },
+  });
+  // 탭을 여러 개 열어도 한 번에 하나만 맞춘다
+  const syncNow = (o) => (navigator.locks ? navigator.locks.request('songbook-sync', { ifAvailable: true }, (l) => (l ? sync.run(o) : null)) : sync.run(o)).catch(() => {});
+  let kickT;
+  sync.kick = (ms = 2000) => { clearTimeout(kickT); if (sync.connected()) kickT = setTimeout(syncNow, ms); };
+  let lastAuto = 0;
+  const auto = () => { if (!document.hidden && sync.connected() && Date.now() - lastAuto > 20000) { lastAuto = Date.now(); syncNow(); } };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { if (kickT && sync.connected()) { clearTimeout(kickT); syncNow(); } } else auto(); });
+  window.addEventListener('online', () => sync.kick(0));
+  setInterval(auto, 60000);
+
+  function syncText(long) {
+    const s = sync.status();
+    if (s.state === 'off') return '';
+    if (s.state === 'busy') return '맞추는 중…';
+    if (s.state === 'offline') return long ? s.msg : '오프라인';
+    if (s.state === 'error' || s.state === 'mass') return long ? s.msg : '동기화 멈춤';
+    return !sync.last() ? '' : long ? `마지막으로 맞춘 때: ${new Date(sync.last()).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : '동기화됨';
+  }
+  const syncLabel = () => (sync.connected() ? h('span', {}, ' · ', h('span', { class: 'sync-state' }, syncText())) : null);
+  function syncNotice() {
+    const s = sync.status(), bad = s.state === 'error' || s.state === 'mass';
+    return h('div', { class: 'notice sync-notice', hidden: !bad }, bad && [h('span', {}, s.msg), h('button', { class: 'btn', type: 'button', onclick: syncSheet }, '확인')]);
+  }
+  function syncSheet() {
+    document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+    const body = h('div');
+    const d = dialog('자동 동기화', body);
+    const busy = async (btn, fn) => { btn.disabled = true; try { await fn(); } catch (e) { toast(e.message); } if (d.open) draw(); };
+    const keyForm = (label, after) => {
+      const inp = h('input', { type: 'password', autocomplete: 'off', placeholder: 'github_pat_…', spellcheck: 'false' });
+      const btn = h('button', { class: 'btn primary', style: 'width:100%' }, label);
+      return h('form', { onsubmit: (e) => { e.preventDefault(); busy(btn, async () => { await sync.connect(inp.value); inp.value = ''; if (after) after(); }); } },
+        h('label', { class: 'field' }, h('span', {}, '접속 키'), inp), btn);
+    };
+    const guide = () => {
+      const url = 'https://github.com/settings/personal-access-tokens/new?' + new URLSearchParams({ name: '내 노래장 ' + (matchMedia('(pointer: coarse)').matches ? '폰' : 'PC'), description: '통기타 노래장 동기화', target_name: REPO.split('/')[0], expires_in: '366', contents: 'write' });
+      return h('ol', { class: 'steps' },
+        h('li', {}, h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'GitHub에서 키 만들기'), '를 눌러 로그인해요.'),
+        h('li', {}, 'Repository access에서 ', h('b', {}, 'Only select repositories'), '를 고르고 ', h('b', {}, REPO.split('/')[1]), ' 하나만 선택해요.'),
+        h('li', {}, '맨 아래 ', h('b', {}, 'Generate token'), '을 누르고, 나온 키를 복사해 여기에 붙여넣어요.'));
+    };
+    const draw = () => {
+      const s = sync.status();
+      if (!sync.connected()) {
+        body.replaceChildren(h('p', { class: 'muted' }, '한 기기에서 넣거나 고친 노래가 다른 기기에도 나타나요. 기기마다 한 번씩만 연결하면 돼요.'), guide(), keyForm('연결하기', () => { toast('연결했어요'); route(); }),
+          h('p', { class: 'muted small', style: 'margin-top:12px' }, '키는 이 기기에만 저장돼요. 다른 사람에게 보내거나 보여주지 마세요.'));
+        return;
+      }
+      body.replaceChildren(...[
+        h('p', { class: 'sync-state', 'data-long': '1' }, syncText(true)),
+        h('div', { class: 'actions' },
+          s.state === 'mass' ? [
+            h('button', { class: 'btn primary', type: 'button', onclick: (e) => busy(e.target, () => sync.reupload()) }, '이 기기의 노래를 다시 올리기'),
+            h('button', { class: 'btn danger', type: 'button', onclick: (e) => busy(e.target, () => sync.run({ allowMassDelete: true })) }, '이 기기에서도 지우기'),
+          ] : h('button', { class: 'btn primary', type: 'button', onclick: (e) => busy(e.target, () => syncNow()) }, '지금 맞추기')),
+        s.state === 'error' && h('details', { open: true, style: 'margin-top:12px' }, h('summary', { style: 'min-height:44px;cursor:pointer' }, '새 접속 키 넣기'), guide(), keyForm('키 바꾸기')),
+        h('button', { class: 'btn danger', type: 'button', style: 'width:100%;margin-top:8px', onclick: async () => {
+          if (!(await ask('연결을 끊을까요?', '노래는 이 기기에 그대로 남고, 더는 자동으로 맞춰지지 않아요.', '연결 끊기', true))) return;
+          sync.disconnect(); d.close(); route();
+        } }, '이 기기 연결 끊기'),
+      ].filter(Boolean));
+    };
+    draw();
+  }
+
   function settingsSheet() {
     dialog('백업과 도움말',
-      h('p', { class: 'muted' }, '노래는 이 기기의 브라우저에만 저장돼요. 브라우저 데이터를 지우면 함께 사라지니 가끔 백업해 두세요.'),
+      h('button', { class: 'btn' + (sync.connected() ? '' : ' primary'), type: 'button', style: 'width:100%;margin-bottom:14px', onclick: syncSheet }, sync.connected() ? '자동 동기화 켜짐' : '다른 기기와 자동으로 맞추기'),
+      h('p', { class: 'muted' }, sync.connected() ? '노래는 이 기기와 내 비공개 GitHub 저장소에 저장돼요. 따로 보관하고 싶을 때 백업하세요.' : '노래는 이 기기의 브라우저에만 저장돼요. 브라우저 데이터를 지우면 함께 사라지니 가끔 백업해 두세요.'),
       h('p', { class: 'small', style: 'margin-top:8px' }, prefs.backup ? `마지막 백업: ${new Date(prefs.backup).toLocaleDateString('ko-KR')}` : '아직 백업한 적이 없어요.'),
       h('div', { class: 'actions' },
-        h('button', { class: 'btn primary', type: 'button', onclick: exportBackup }, '백업 파일 내보내기'),
+        h('button', { class: 'btn', type: 'button', onclick: exportBackup }, '백업 파일 내보내기'),
         h('button', { class: 'btn', type: 'button', onclick: importBackup }, '백업 파일 가져오기')),
       h('p', { class: 'muted small', style: 'margin-top:14px' }, '가져올 때 같은 노래가 있으면 더 최근에 고친 쪽을 남겨요. PC에서 정리한 노래를 핸드폰으로 옮길 때도 이 파일을 쓰세요.'));
   }
@@ -560,7 +652,7 @@
         h('label', { class: 'field' }, h('span', {}, '태그'), tagInput), tagChips,
         old ? h('button', { class: 'btn danger', type: 'button', style: 'width:100%', onclick: async () => {
           if (!(await ask('노래를 삭제할까요?', `‘${old.title}’을(를) 지우면 되돌릴 수 없어요.`, '삭제', true))) return;
-          saved = true; clearTimeout(timer); await S.del(id); await S.delDraft(key); location.replace('#/'); toast('삭제했어요');
+          saved = true; clearTimeout(timer); sync.noteDelete(id); await S.del(id); sync.kick(0); await S.delDraft(key); location.replace('#/'); toast('삭제했어요');
         } }, '노래 삭제') : '');
       scrollTo(0, y);
     }
@@ -570,8 +662,14 @@
       if (!song.title) { toast('제목을 적어 주세요'); body.querySelector('input').focus(); return; }
       if (song.type === 'text' ? !song.text.trim() : !song.images.length) { toast(song.type === 'text' ? '코드와 가사를 넣어 주세요' : '악보 사진을 넣어 주세요'); return; }
       try {
-        const rec = S.normalize({ ...song, updated: Date.now() });
+        const cur = old && await S.get(id);
+        // 고치는 사이 다른 기기의 새 내용을 받았으면 그것도 사본으로 남긴다
+        if (cur && cur.updated !== song.updated && !window.SyncCore.sameContent(cur, draft ? song : old)) {
+          await S.put(S.normalize({ ...cur, id: undefined, note: [cur.note, window.SyncCore.COPY_NOTE].filter(Boolean).join(' · '), created: Date.now(), updated: Date.now() }));
+        }
+        const rec = S.normalize({ ...song, updated: S.later(cur) });
         await S.put(rec);
+        sync.kick();
         saved = true; clearTimeout(timer);
         await S.delDraft(key);
         if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -602,10 +700,11 @@
     const key = E.guessKey(chords);
     const raise = parsed ? parsed.lines.reduce((a, l) => a + (l.type === 'mod' ? l.n : 0), 0) : 0;
     song.played = Date.now();
-    const persist = () => S.put(song).catch(() => toast('설정을 저장하지 못했어요'));
-    persist();
+    // 이 화면에서 바꿀 수 있는 값만 저장한다. 가사는 동기화가 새로 받았을 수 있다
+    const persist = () => { saveT = 0; const { semis, capo, speed, fav, invert } = song; return S.patch(id, { semis, capo, speed, fav, invert }, true).then(() => sync.kick(), () => toast('설정을 저장하지 못했어요')); };
+    S.patch(id, { played: song.played }).catch(() => {});
     let saveT;
-    const change = () => { song.updated = Date.now(); clearTimeout(saveT); saveT = setTimeout(persist, 400); };
+    const change = () => { clearTimeout(saveT); saveT = setTimeout(persist, 400); };
     onLeave(() => { if (saveT) { clearTimeout(saveT); persist(); } });
 
     const sheet = h('div', { class: 'sheet', tabindex: '0', 'aria-label': '악보' });
@@ -747,7 +846,7 @@
     }
   }
   window.addEventListener('hashchange', route);
-  route();
+  route().then(auto);
 
   if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

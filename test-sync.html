@@ -1,0 +1,136 @@
+<!doctype html>
+<meta charset="utf-8"><title>동기화 테스트</title>
+<style>body{background:#101418;color:#eee;font:14px monospace;padding:16px}</style>
+<pre id="out">실행 중</pre>
+<script src="store.js"></script><script src="sync.js"></script>
+<script>
+const N = Store.normalize, NOTE = SyncCore.COPY_NOTE;
+let T = 1e12; // 시험용 시계
+const fails = []; let pass = 0;
+const eq = (n, a, b) => { const x = JSON.stringify(a), y = JSON.stringify(b); x === y ? pass++ : fails.push(`${n}\n   결과 ${x}\n   기대 ${y}`); };
+
+function github() {
+  const g = { files: {}, blobs: {}, n: 0, puts: 0, dels: 0, down: false, code: 0, lag: null, priv: true, hook: null };
+  const res = (status, body) => ({ ok: status < 300, status, json: async () => (typeof body === 'string' ? JSON.parse(body) : body), text: async () => body });
+  g.fetch = async (url, o) => {
+    if (g.down) throw new TypeError('network');
+    if (g.code) return res(g.code, { message: g.codeMsg || 'x' });
+    const p = url.split('/guitar/data')[1], b = o.body && JSON.parse(o.body);
+    if (p === '') return res(200, { private: g.priv });
+    if (p.startsWith('/git/trees')) return res(200, { truncated: false, tree: [{ path: 'README.md', type: 'blob', sha: 'r' }, ...Object.entries(g.lag || g.files).map(([path, sha]) => ({ path, type: 'blob', sha }))] });
+    if (p.startsWith('/git/blobs/')) { const t = g.blobs[p.slice(11)]; if (g.hook) { const h = g.hook; g.hook = null; await h(); } return res(200, t); }
+    const path = decodeURIComponent(p.slice('/contents/'.length));
+    if (g.files[path] && !b.sha) return res(422, { message: 'sha' });
+    if (b.sha && g.files[path] !== b.sha) return res(409, { message: 'conflict' });
+    if (o.method === 'DELETE') { delete g.files[path]; g.dels++; return res(200, {}); }
+    const sha = 'sha' + (++g.n);
+    g.blobs[sha] = new TextDecoder().decode(Uint8Array.from(atob(b.content), (c) => c.charCodeAt(0)));
+    g.files[path] = sha; g.puts++;
+    return res(200, { content: { sha } });
+  };
+  return g;
+}
+function device(g) {
+  const m = new Map(); let cfg = {}; const seen = [];
+  const store = {
+    all: async () => [...m.values()].map((s) => ({ ...s })), put: async (s) => { m.set(s.id, s); },
+    putIf: async (s, u) => { const c = m.get(s.id); if ((c && c.updated) !== u) return false; m.set(s.id, { ...s, played: Math.max(s.played, c ? c.played : 0) }); return true; },
+    delIf: async (id, u) => { const c = m.get(id); if (!c || c.updated !== u) return false; return m.delete(id); },
+    isExample: Store.isExample, normalize: N, pack: Store.pack, unpack: Store.unpack,
+  };
+  const sync = SyncCore.create({ store, repo: 'guitar/data', fetch: g.fetch, now: () => T, kv: { load: () => structuredClone(cfg), save: (c) => { cfg = structuredClone(c); } }, onChange: (s) => seen.push(...s) });
+  return { m, sync, seen, cfg: () => cfg,
+    add: (id, text, extra) => m.set(id, N({ id, title: id, text, created: T, updated: ++T, ...extra })),
+    edit: (id, f) => m.set(id, { ...m.get(id), ...f, updated: ++T }),
+    del: (id) => { sync.noteDelete(id); m.delete(id); },
+    texts: () => [...m.values()].map((s) => s.title + ':' + s.text + (s.note.includes(NOTE) ? '(사본)' : '')).sort() };
+}
+const KEY = 'github_pat_abc123';
+const later = () => { T += 200000; };
+async function pair() { const g = github(), a = device(g), b = device(g); await a.sync.connect(KEY); await b.sync.connect(KEY); return { g, a, b }; }
+
+const tests = {
+  async 기본() {
+    const { g, a, b } = await pair();
+    a.add('바람', '[G]가나다', { capo: 2, tags: ['연습 중'], images: [new Blob([new Uint8Array([1, 2, 3])], { type: 'image/jpeg' })] });
+    await a.sync.run(); await b.sync.run();
+    const s = b.m.get('바람');
+    eq('추가가 전달됨', [s.text, s.capo, s.tags, s.images[0].size, b.seen], ['[G]가나다', 2, ['연습 중'], 3, ['바람']]);
+    b.edit('바람', { text: '[C]고침' }); await b.sync.run(); await a.sync.run();
+    eq('수정이 되돌아옴', a.texts(), ['바람:[C]고침']);
+    const n = g.puts; for (let i = 0; i < 3; i++) { later(); await a.sync.run(); await b.sync.run(); }
+    eq('바뀐 게 없으면 올리지 않음', g.puts, n);
+    a.del('바람'); await a.sync.run(); later(); await b.sync.run();
+    eq('삭제가 전달됨', [b.texts(), Object.keys(g.files)], [[], []]);
+    later(); later(); later(); later(); await a.sync.run(); await b.sync.run();
+    eq('삭제가 되살아나지 않음', [a.texts(), b.texts()], [[], []]);
+  },
+  async 충돌() {
+    const { g, a, b } = await pair();
+    a.add('곡', '원본'); await a.sync.run(); await b.sync.run();
+    a.edit('곡', { text: 'A판' }); b.edit('곡', { text: 'B판' });
+    await a.sync.run(); await b.sync.run(); await a.sync.run();
+    eq('양쪽 수정이 모두 남음', [a.texts(), b.texts()], [['곡:A판(사본)', '곡:B판'], ['곡:A판(사본)', '곡:B판']]);
+    a.edit('곡', { capo: 1 }); b.edit('곡', { capo: 3 }); await b.sync.run(); await a.sync.run(); await b.sync.run();
+    eq('설정만 다르면 사본 없이 나중 것', [a.m.size, a.m.get('곡').capo, b.m.get('곡').capo], [2, 3, 3]);
+    a.del('곡'); b.edit('곡', { text: '더 고침' }); await b.sync.run(); await a.sync.run();
+    eq('지운 뒤 다른 기기가 고쳤으면 살림', a.texts().includes('곡:더 고침'), true);
+    later(); a.del('곡'); await a.sync.run(); b.edit('곡', { text: '또 고침' }); later(); await b.sync.run(); await a.sync.run();
+    eq('고친 곡은 삭제에 휩쓸리지 않음', [b.texts().includes('곡:또 고침'), a.texts().includes('곡:또 고침')], [true, true]);
+  },
+  async 처음연결() {
+    const g = github(), a = device(g), b = device(g);
+    a.add('하나', '가'); a.add('같은곡', '나'); b.add('둘', '다'); b.m.set('같은곡', { ...a.m.get('같은곡') });
+    b.m.set('예시', N({ id: '예시', title: '예시', note: '예시 곡', created: 5, updated: 5 }));
+    await a.sync.connect(KEY); await b.sync.connect(KEY); await a.sync.run();
+    eq('양쪽 곡이 합쳐지고 예시는 제외', [a.texts(), b.m.size], [['같은곡:나', '둘:다', '하나:가'], 4]);
+  },
+  async 지연된목록() {
+    const { g, a } = await pair();
+    a.add('곡', 'v0'); await a.sync.run(); const old = { ...g.files }; later();
+    a.edit('곡', { text: 'v1' }); await a.sync.run(); g.lag = old; await a.sync.run();
+    eq('옛 목록이 와도 되돌아가지 않음', a.texts(), ['곡:v1']);
+    a.edit('곡', { text: 'v2' }); await a.sync.run(); eq('옛 목록으로 사본을 만들지 않음', a.texts(), ['곡:v2']);
+    g.lag = null; await a.sync.run(); eq('이어서 올라감', JSON.parse(g.blobs[g.files['songs/' + encodeURIComponent('곡') + '.json']]).text, 'v2');
+    a.add('새곡', '새'); g.lag = {}; await a.sync.run(); await a.sync.run();
+    eq('방금 올린 곡이 목록에 없어도 지우지 않음', a.m.size, 2);
+    const snap = { ...g.files }; g.lag = null; later(); a.del('새곡'); await a.sync.run(); g.lag = snap; await a.sync.run();
+    eq('방금 지운 곡이 목록에 남아 있어도 되살리지 않음', a.m.has('새곡'), false);
+  },
+  async 안전장치() {
+    const { g, a } = await pair();
+    for (let i = 0; i < 6; i++) a.add('곡' + i, 't' + i);
+    await a.sync.run(); later(); const keep = g.files; g.files = {}; await a.sync.run();
+    eq('저장소가 비면 멈추고 노래를 지킴', [a.m.size, a.sync.status().state], [6, 'mass']);
+    await a.sync.reupload(); eq('다시 올리기', [Object.keys(g.files).length, a.sync.status().state], [6, 'ok']);
+    later(); g.files = {}; await a.sync.run({ allowMassDelete: true }); eq('확인하면 반영', a.m.size, 0);
+    // 브라우저가 노래만 잃은 경우: 저장소에서 지우지 말고 다시 받는다
+    a.add('x', '1'); a.add('y', '2'); await a.sync.run(); a.m.clear(); await a.sync.run();
+    eq('기기에서 노래가 사라지면 다시 받음', [a.m.size, g.dels], [2, 0]);
+    g.blobs.bad = '{깨짐'; g.files['songs/z.json'] = 'bad'; a.add('w', '3'); await a.sync.run();
+    eq('깨진 파일이 있어도 나머지는 맞춤', [a.sync.status().state, a.m.size, !!g.files['songs/w.json']], ['ok', 3, true]);
+  },
+  async 오류() {
+    const { g, a, b } = await pair();
+    a.add('곡', '가'); g.down = true; await a.sync.run(); eq('오프라인', a.sync.status().state, 'offline');
+    g.down = false; await a.sync.run(); eq('다시 연결되면 올라감', [a.sync.status().state, g.puts], ['ok', 1]);
+    g.code = 401; await a.sync.run(); eq('키 만료', [a.sync.status().state, a.sync.connected(), a.m.size], ['error', true, 1]);
+    g.code = 0; await a.sync.connect(KEY + 'new'); eq('키를 바꿔도 다시 올리지 않음', [a.sync.status().state, g.puts], ['ok', 1]);
+    for (const [k, w] of [['ghp_abc', '예전 방식'], ['abc', 'github_pat_']]) { let m = ''; try { await b.sync.connect(k); } catch (e) { m = e.message; } eq('키 형식 ' + k, m.includes(w), true); }
+    g.priv = false; let m = ''; const c = device(g); try { await c.sync.connect(KEY); } catch (e) { m = e.message; } eq('공개 저장소는 거절', [m.includes('공개'), c.sync.connected()], [true, false]);
+    a.sync.disconnect(); eq('연결 끊어도 노래는 남음', [a.m.size, a.sync.connected(), JSON.stringify(a.cfg())], [1, false, '{}']);
+  },
+  async 쓰는중() {
+    const { g, a, b } = await pair();
+    a.add('곡', 'v0'); await a.sync.run(); await b.sync.run(); a.edit('곡', { text: 'A' }); await a.sync.run();
+    g.hook = async () => { b.edit('곡', { text: 'B' }); }; // 받는 도중에 사용자가 저장
+    await b.sync.run(); await a.sync.run();
+    eq('받는 도중 저장한 내용이 사라지지 않음', [b.texts(), a.texts()], [['곡:A(사본)', '곡:B'], ['곡:A(사본)', '곡:B']]);
+    const p = Promise.all([a.sync.run(), a.sync.run(), a.sync.run()]); a.add('추가', '1'); await p; await a.sync.run();
+    eq('겹쳐 불러도 한 번만 올림', Object.keys(g.files).length, 3);
+  },
+};
+Promise.all(Object.entries(tests).map(async ([n, f]) => { try { await f(); } catch (e) { fails.push(n + ' 중단: ' + e.stack); } })).then(() => {
+  document.getElementById('out').textContent = `${fails.length ? '실패 ' + fails.length : '모두 통과'} · 통과 ${pass}\n\n${fails.join('\n')}`;
+});
+</script>
