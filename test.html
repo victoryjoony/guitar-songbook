@@ -1,0 +1,106 @@
+<!doctype html>
+<meta charset="utf-8"><title>엔진 테스트</title>
+<style>body{background:#101418;color:#eee;font:14px monospace;padding:16px}.f{color:#ff8080}</style>
+<pre id="out"></pre>
+<script src="engine.js"></script>
+<script>
+const E = Engine, out = document.getElementById('out');
+let pass = 0; const fails = [];
+const eq = (name, a, b) => { const x = JSON.stringify(a), y = JSON.stringify(b); if (x === y) pass++; else fails.push(`${name}\n   결과 ${x}\n   기대 ${y}`); };
+const pos = (l) => l.chords.map((c) => c.name + '@' + l.text.slice(c.pos, c.pos + 2));
+
+// 코드 이름
+for (const c of 'C Am F#m7 Bb Gsus4 Dmaj7 DM7 Cadd9 D/F# Am7/G Bm7b5 Bm7-5 Bm7(b5) C6/9 E7#9 G7sus4 Caug C+ Bdim7 Ao7 E7(#9) A7(b9,b13) CΔ7'.split(' ')) eq('코드 ' + c, E.isChord(c), true);
+for (const c of 'Go Do Hello Bad Dad Add Ano I the 사랑 Be Face Cafe H Am가'.split(' ')) eq('코드 아님 ' + c, E.isChord(c), false);
+
+// 구성음
+const IV = { '': [0,4,7], m: [0,3,7], 7: [0,4,7,10], maj7: [0,4,7,11], M7: [0,4,7,11], m7: [0,3,7,10], mM7: [0,3,7,11], 'm7b5': [0,3,6,10], 'm7-5': [0,3,6,10], ø: [0,3,6,10], dim: [0,3,6], dim7: [0,3,6,9], '°7': [0,3,6,9], aug: [0,4,8], '+': [0,4,8], '7+5': [0,4,8,10], sus4: [0,5,7], sus2: [0,2,7], sus: [0,5,7], '7sus4': [0,5,7,10], add9: [0,2,4,7], madd9: [0,2,3,7], 6: [0,4,7,9], m6: [0,3,7,9], '6/9': [0,2,4,7,9], 9: [0,2,4,7,10], maj9: [0,2,4,7,11], '7b9': [0,1,4,7,10], '7#9': [0,3,4,7,10], 5: [0,7], add2: [0,2,4,7], '9sus4': [0,2,5,7,10] };
+for (const q in IV) eq('구성음 ' + q, E.intervals(q), IV[q]);
+
+// 조옮김
+eq('조옮김 +2', ['C','Am7','D/F#','Bbmaj7'].map((c) => E.transposeChord(c, 2, false)), ['D','Bm7','E/G#','Cmaj7']);
+eq('조옮김 플랫', E.transposeChord('G/B', 3, true), 'Bb/D');
+eq('조옮김 0은 원래 표기 유지', E.transposeChord('Gb', 0, false), 'Gb');
+eq('12회 왕복', E.transposeChord('F#m', 12, false), 'F#m');
+eq('키 추정 G', E.keyName(E.guessKey(['G','D','Em','C','G','D','C','G'])), 'G');
+eq('키 추정 Am', E.keyName(E.guessKey(['Am','F','C','G','Am','E7','Am'])), 'Am');
+eq('키 추정 C', E.keyName(E.guessKey(['C','G','Am','F','C'])), 'C');
+
+// 붙여넣기: 고정폭(한글 2칸)
+let p = E.parse('G         C      G\n아리랑 아리랑 아라리요');
+eq('고정폭', [p.align, pos(p.lines[0])], ['mono', ['G@아리', 'C@리랑', 'G@라리']]);
+// 붙여넣기: 일반 글꼴(공백이 좁아 공백이 많이 들어감)
+p = E.parse('G                         C                        G\n가나다 라마바 사아자차\nD                         G                       C\n가나다 라마바 사아자차');
+eq('일반 글꼴 자동 판별', p.align, 'prop');
+eq('일반 글꼴 위치가 글자 안', p.lines[0].chords.every((c, i, a) => c.pos <= p.lines[0].text.length && (!i || c.pos > a[i-1].pos)), true);
+// 공백이 뭉개진 경우
+p = E.parse('G C G D\n아리랑 고개로 넘어가는 우리들의 노래\nG D\n나를 버리고 가시는 님은 십리도');
+eq('공백 뭉개짐', [p.align, pos(p.lines[0])], ['even', ['G@아리','C@고개','G@넘어','D@우리']]);
+// 인라인
+p = E.parse('[Am]가나다 [F]라마[G7]바');
+eq('인라인', [p.lines[0].text, pos(p.lines[0])], ['가나다 라마바', ['Am@가나','F@라마','G7@바']]);
+p = E.parse('(C)가나 (G)다라');
+eq('괄호 인라인', [p.lines[0].text, p.lines[0].chords.length], ['가나 다라', 2]);
+// 줄 종류
+p = E.parse('[Verse 1]\nIntro: C G Am F\n간주\n| C | G | Am | F | x2\n\ne|---0---2---|\nB|---1---3---|\n가사만 있는 줄\nC-G-Am\n\nCapo 3');
+eq('줄 종류', p.lines.map((l) => l.type), ['section','chords','section','chords','blank','tab','tab','lyric','chords','blank','lyric']);
+eq('카포 읽기', p.meta.capo, 3);
+eq('마디 코드', p.lines[3].items.map((t) => t.v), ['C','G','Am','F','x2']);
+eq('영어 가사는 가사', E.parse('Go Do it Again\nA Bad Dream').lines.map((l) => l.type), ['lyric','lyric']);
+eq('줄마다 빈 줄', E.parse('C   G\n\n가나다라\n\nAm  F\n\n마바사아\n').lines.map((l) => l.type), ['lyric','lyric']);
+eq('♭♯ 기호', E.chordList(E.parse('B♭  F♯m').lines), ['Bb','F#m']);
+eq('빈 입력', E.parse('').lines, []);
+eq('작업지시문', E.parse('{title: 가}\n{artist: 나}\n[C]다').meta, { title: '가', artist: '나' });
+// 저장 형식 왕복
+for (const t of ['G         C      G\n아리랑 아리랑 아라리요', 'Intro: C G\n가사\n\nAm\n가나     ', '[C]가나[*x2]\n[C] [G]\n그냥 가사', '간주\nC   G   Am  x2\n가\n{c: 천천히}']) {
+  const a = E.parse(t).lines, b = E.parse(E.serialize(a)).lines;
+  const slim = (ls) => ls.map((l) => l.type === 'lyric' ? [l.text.trimEnd(), l.chords.map((c) => [c.pos, c.name, !!c.note])] : l.items ? l.items.map((x) => x.v.replace(/:$/, ':')) : l.text || '');
+  eq('왕복 ' + t.slice(0, 8), slim(b), slim(a));
+}
+
+p = E.parse('[G]가\n{key: +1}\n[G]나\n[카포 +2]\n키 + 1\n{key: G}\nCapo 3');
+eq('카포 올림 읽기', [p.lines.map((l) => l.n || l.type), p.meta.capo], [['lyric', 1, 'lyric', 2, 1, 'lyric'], 3]);
+eq('카포 올림 왕복', E.parse(E.serialize(p.lines)).lines, p.lines);
+p = E.parse('[G]가 [C]나 [D]다 [G]라\n[Ab]가 [Db]나 [Eb]다 [Ab]라\n[Ab] [Eb/G]');
+eq('올라간 코드 알아채기', [E.guessRaise(p.lines, 1), E.guessRaise(E.parse('[G]가 [C]나 [D]다 [G]라\n[G]가 [C]나 [D]다 [G]라').lines, 1)], [1, 0]);
+E.shiftFrom(p.lines, 1, -1);
+eq('같은 코드로 되돌려 적기', E.serialize(p.lines), '[G]가 [C]나 [D]다 [G]라\n[G]가 [C]나 [D]다 [G]라\n[G] [D/F#]');
+eq('진행 읽기', E.readProgression('g d em | C, bb f#m d/f# 뭐'), { ok: ['G','D','Em','C','Bb','F#m','D/F#'], bad: ['뭐'] });
+const cp = (c, a, b) => E.copyChords(c.map(([pos, name]) => ({ pos, name })), a, b).map((c) => c.pos);
+eq('코드 복사: 단어 수 같음', cp([[0,'G'],[5,'D'],[8,'C']], '가나다 라마바 사', '하나 둘셋넷다 여섯'), [0, 4, 8]);
+eq('코드 복사: 줄 끝 코드', cp([[0,'G'],[4,'D']], '가나다', '라마'), [0, 3]);
+eq('코드 복사: 단어 수 다름', cp([[0,'G'],[4,'D']], '가나다 라마바', '가나 다라 마바사아'), [0, 6]);
+eq('코드 복사: 겹치지 않음', cp([[0,'G'],[1,'D'],[2,'C']], '가나다', '라'), [0, 1, 2]);
+
+// 운지: 모든 루트 × 흔한 코드에서 소리나는 음이 전부 구성음이고 베이스가 맞는지
+let checked = 0;
+const roots = ['C','C#','Db','D','Eb','E','F','F#','Gb','G','Ab','A','Bb','B'];
+const quals = ['','m','7','m7','maj7','sus4','sus2','7sus4','6','m6','9','m9','maj9','add9','dim','dim7','m7b5','aug','mM7','7b9','7#9','5','6/9','13','m11'];
+const verify = (name) => {
+  const c = E.parseChord(name), vs = E.voicings(name), tones = E.intervals(c.quality).map((i) => E.mod(E.notePc(c.root) + i));
+  const bass = E.notePc(c.bass || c.root);
+  const ivs = E.intervals(c.quality), thirds = ivs.filter((i) => i === 4 || (i === 3 && !ivs.includes(4)) || i === 10 || i === 11).map((i) => E.mod(E.notePc(c.root) + i));
+  if (!vs.length) { fails.push('운지 없음 ' + name); return; }
+  for (const v of vs) {
+    const pcs = v.frets.map((f, s) => f < 0 ? null : E.mod(E.TUNING[s] + f)).filter((x) => x !== null);
+    const pressed = v.frets.filter((f) => f > 0);
+    const ok = pcs[0] === bass && pcs.slice(1).every((x) => tones.includes(x) || x === bass) && thirds.every((x) => pcs.includes(x)) &&
+      (!pressed.length || Math.max(...pressed) - Math.min(...pressed) <= 3) && v.fingers.every((f, s) => (v.frets[s] > 0) === (f > 0) && f <= 4);
+    checked++;
+    if (ok) pass++; else fails.push('운지 오류 ' + name + ' ' + v.frets);
+  }
+};
+for (const r of roots) for (const q of quals) verify(r + q);
+for (const r of roots) for (const [i, q] of [[4,''],[7,''],[3,'m'],[10,'m'],[2,''],[10,'7']]) verify(r + q + '/' + ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'][E.mod(E.notePc(r) + i)]);
+eq('F 바레', E.voicings('F')[0].barre, { fret: 1, from: 0, to: 5 });
+eq('C 손가락', E.voicings('C')[0].fingers, [0,3,2,0,1,0]);
+eq('D 손가락', E.voicings('D')[0].fingers, [0,0,0,1,3,2]);
+
+// 카포: 소리 나는 음은 그대로
+eq('카포 3 = 악보 Bb를 G로', E.transposeChord('Bb', E.shapeShift(0, 3, 0), false), 'G');
+const best = E.capoOptions(['Bb','F','Gm','Eb'], 0, 0, E.guessKey(['Bb','F','Gm','Eb','Bb'])).find((o) => o.best);
+eq('쉬운 카포', [best.capo, best.hard, best.shapes], [3, 0, ['G','D','Em','C']]);
+
+out.textContent = `${fails.length ? '실패 ' + fails.length : '모두 통과'} · 통과 ${pass} (운지 ${checked}개 검사)\n\n` + fails.join('\n');
+if (fails.length) out.className = 'f';
+</script>
